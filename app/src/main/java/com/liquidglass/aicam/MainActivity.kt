@@ -28,6 +28,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -45,13 +46,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +73,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashAuto
@@ -103,9 +108,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -131,11 +139,82 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val GlassBg = Color(0x99121318)
-private val GlassBorder = Color(0x33FFFFFF)
 private val GoldAccent = Color(0xFFFFD60A)
 private val XpanOrange = Color(0xFFFF6B00)
 private const val KEY_USE_FAST_GRADE = "use_offline_ai"
+private const val KEY_AUTO_AI_POPUP = "auto_ai_popup"
+
+// Real iOS Liquid Glass translucent sheen + specular highlight border
+private fun Modifier.liquidGlass(
+    shape: Shape,
+    highlightGold: Boolean = false
+): Modifier = this
+    .clip(shape)
+    .background(
+        brush = Brush.verticalGradient(
+            colors = if (highlightGold) {
+                listOf(Color(0x55FFD60A), Color(0x331B1C22), Color(0x88101116))
+            } else {
+                listOf(Color(0x42FFFFFF), Color(0x78181A22), Color(0xA80D0E13))
+            }
+        ),
+        shape = shape
+    )
+    .border(
+        width = 1.1.dp,
+        brush = Brush.linearGradient(
+            colors = if (highlightGold) {
+                listOf(GoldAccent.copy(alpha = 0.9f), GoldAccent.copy(alpha = 0.25f), GoldAccent.copy(alpha = 0.6f))
+            } else {
+                listOf(Color(0x88FFFFFF), Color(0x18FFFFFF), Color(0x44FFFFFF))
+            }
+        ),
+        shape = shape
+    )
+
+// Active sliding Liquid Glass capsule pill
+private fun Modifier.liquidGlassPill(shape: Shape): Modifier = this
+    .clip(shape)
+    .background(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0x66FFFFFF), Color(0x2AFFFFFF), Color(0x18FFFFFF))
+        ),
+        shape = shape
+    )
+    .border(
+        width = 1.dp,
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0xAAFFFFFF), Color(0x22FFFFFF))
+        ),
+        shape = shape
+    )
+
+// Tactile iOS Spring Bounce click (no flat Android ripple)
+private fun Modifier.bounceClick(
+    scaleDown: Float = 0.87f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) scaleDown else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "bounceClick"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -183,6 +262,7 @@ fun LiquidGlassCameraScreen() {
     var promptText by remember { mutableStateOf(prefs.getString(GeminiEnhanceWorker.KEY_PROMPT, GeminiEnhanceWorker.DEFAULT_PROMPT) ?: GeminiEnhanceWorker.DEFAULT_PROMPT) }
     var autoAiEnabled by remember { mutableStateOf(prefs.getBoolean(GeminiEnhanceWorker.KEY_AUTO_AI, true)) }
     var useFastGrade by remember { mutableStateOf(prefs.getBoolean(KEY_USE_FAST_GRADE, true)) }
+    var autoAiPopup by remember { mutableStateOf(prefs.getBoolean(KEY_AUTO_AI_POPUP, false)) }
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
@@ -193,17 +273,29 @@ fun LiquidGlassCameraScreen() {
     var xpanColorMode by remember { mutableStateOf("B&W") }
     var xpanFocalLength by remember { mutableStateOf("45mm") }
 
+    // Smooth spring animations
     var targetZoom by remember { mutableFloatStateOf(1f) }
     val animatedZoom by animateFloatAsState(
         targetValue = targetZoom,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "zoomAnim"
     )
-    var modeTransitionBlur by remember { mutableFloatStateOf(0f) }
+    var modeSwitching by remember { mutableStateOf(false) }
     val animatedBlur by animateFloatAsState(
-        targetValue = modeTransitionBlur,
-        animationSpec = tween(durationMillis = 260),
-        label = "modeBlurAnim"
+        targetValue = if (modeSwitching) 38f else 0f,
+        animationSpec = tween(durationMillis = if (modeSwitching) 140 else 320),
+        label = "modeBlur"
+    )
+    val previewBounceScale by animateFloatAsState(
+        targetValue = if (modeSwitching) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "previewScale"
+    )
+    var flipRotationTarget by remember { mutableFloatStateOf(0f) }
+    val flipRotation by animateFloatAsState(
+        targetValue = flipRotationTarget,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "flipSpin"
     )
 
     var bokehAperture by remember { mutableFloatStateOf(1.4f) }
@@ -212,21 +304,17 @@ fun LiquidGlassCameraScreen() {
     var showExposureBar by remember { mutableStateOf(false) }
     var exposureFraction by remember { mutableFloatStateOf(0.5f) }
     var showGlassMenu by remember { mutableStateOf(false) }
+    var showDirectAiSheet by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var focusOffset by remember { mutableStateOf<Offset?>(null) }
     var focusPulse by remember { mutableStateOf(false) }
     var isDraggingExposure by remember { mutableStateOf(false) }
-    var shutterPressed by remember { mutableStateOf(false) }
+    var shutterFlash by remember { mutableStateOf(false) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
-    val shutterScale by animateFloatAsState(
-        targetValue = if (shutterPressed) 0.86f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-        label = "shutterScale"
-    )
     val focusScale by animateFloatAsState(
-        targetValue = if (focusPulse) 1.24f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (focusPulse) 1.28f else 1f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
         label = "focusScale"
     )
 
@@ -242,7 +330,7 @@ fun LiquidGlassCameraScreen() {
 
     fun switchMode(newMode: String) {
         if (newMode == selectedMode) return
-        modeTransitionBlur = 32f
+        modeSwitching = true
         selectedMode = newMode
         if (newMode != "PORTRAIT") showBokehSlider = false
         if (newMode == "XPAN") {
@@ -254,10 +342,10 @@ fun LiquidGlassCameraScreen() {
         }
     }
 
-    LaunchedEffect(selectedMode, lensFacing) {
-        if (modeTransitionBlur > 0f) {
-            delay(230)
-            modeTransitionBlur = 0f
+    LaunchedEffect(modeSwitching) {
+        if (modeSwitching) {
+            delay(240)
+            modeSwitching = false
         }
     }
 
@@ -278,15 +366,15 @@ fun LiquidGlassCameraScreen() {
 
     LaunchedEffect(focusPulse) {
         if (focusPulse) {
-            delay(90)
+            delay(95)
             focusPulse = false
         }
     }
 
-    LaunchedEffect(shutterPressed) {
-        if (shutterPressed) {
-            delay(130)
-            shutterPressed = false
+    LaunchedEffect(shutterFlash) {
+        if (shutterFlash) {
+            delay(110)
+            shutterFlash = false
         }
     }
 
@@ -324,9 +412,18 @@ fun LiquidGlassCameraScreen() {
         cam.cameraControl.setExposureCompensationIndex(index.coerceIn(range.lower, range.upper))
     }
 
+    fun buildCurrentAiPrompt(): String {
+        val apertureLabel = String.format(Locale.US, "f/%.1f", bokehAperture)
+        return if (selectedMode == "PORTRAIT") {
+            "PORTRAIT BOKEH ($apertureLabel): Apply authentic Sony 85mm $apertureLabel optical background bokeh blur while keeping the face sharp.\n\n$promptText"
+        } else {
+            promptText
+        }
+    }
+
     fun captureAndQueueBackgroundAI() {
         val capture = imageCapture ?: return
-        shutterPressed = true
+        shutterFlash = true
 
         val cacheFile = File(context.cacheDir, "raw_${System.currentTimeMillis()}.jpg")
         val outputOptions = ImageCapture.OutputFileOptions.Builder(cacheFile).build()
@@ -354,6 +451,10 @@ fun LiquidGlassCameraScreen() {
                     }
 
                     val isAiMode = selectedMode == "PHOTO" || selectedMode == "PORTRAIT"
+                    if (isAiMode && autoAiPopup && savedUri != null) {
+                        showDirectAiSheet = true
+                    }
+
                     if (autoAiEnabled && isAiMode) {
                         if (!useFastGrade && apiKey.isBlank()) {
                             Toast.makeText(context, "Settings madhe Fast Grade ON kar kinva API key tak.", Toast.LENGTH_SHORT).show()
@@ -387,9 +488,14 @@ fun LiquidGlassCameraScreen() {
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        // LIVE CAMERA PREVIEW WITH SPRING BOUNCE + GPU BLUR + LIVE XPAN B&W
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = previewBounceScale,
+                    scaleY = previewBounceScale
+                )
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         focusOffset = offset
@@ -452,20 +558,19 @@ fun LiquidGlassCameraScreen() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = (animatedBlur / 32f) * 0.28f))
+                    .background(Color.Black.copy(alpha = (animatedBlur / 38f) * 0.35f))
             )
         }
 
         // XPAN 65:24 Frame
         AnimatedVisibility(
             visible = selectedMode == "XPAN",
-            enter = fadeIn(tween(260)),
-            exit = fadeOut(tween(200)),
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxWidth().weight(0.85f).background(Color.Black))
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -490,7 +595,6 @@ fun LiquidGlassCameraScreen() {
                         drawLine(c, Offset(w / 2f, h - tick), Offset(w / 2f, h), 2.5f)
                     }
                 }
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -505,12 +609,7 @@ fun LiquidGlassCameraScreen() {
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(XpanOrange)
-                            )
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(XpanOrange))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "XPAN · 65:24",
@@ -559,15 +658,15 @@ fun LiquidGlassCameraScreen() {
         }
 
         AnimatedVisibility(
-            visible = shutterPressed,
-            enter = fadeIn(tween(50)),
-            exit = fadeOut(tween(130)),
+            visible = shutterFlash,
+            enter = fadeIn(tween(45)),
+            exit = fadeOut(tween(120)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
         }
 
-        // Tap-to-Focus Box + Vertical Sun Slider
+        // Tap-to-Focus Spring Box + Vertical Sun Slider
         focusOffset?.let { pos ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -584,8 +683,7 @@ fun LiquidGlassCameraScreen() {
                     if (selectedMode == "PORTRAIT") {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xB3121318))
+                                .liquidGlass(RoundedCornerShape(10.dp))
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text("• AF LOCK", color = GoldAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -648,7 +746,7 @@ fun LiquidGlassCameraScreen() {
             }
         }
 
-        // Top Liquid Glass Bar
+        // TOP LIQUID GLASS BAR
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -662,26 +760,18 @@ fun LiquidGlassCameraScreen() {
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(GlassBg)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
+                    .liquidGlass(RoundedCornerShape(28.dp))
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 val aiActiveHere = autoAiEnabled && (selectedMode == "PHOTO" || selectedMode == "PORTRAIT")
-                val aiBg by animateColorAsState(
-                    if (aiActiveHere) GoldAccent.copy(alpha = 0.22f) else Color.Transparent,
-                    label = "aiBg"
-                )
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(aiBg)
-                        .border(1.dp, if (aiActiveHere) GoldAccent else GlassBorder, CircleShape)
-                        .clickable {
+                        .bounceClick {
                             autoAiEnabled = !autoAiEnabled
                             prefs.edit().putBoolean(GeminiEnhanceWorker.KEY_AUTO_AI, autoAiEnabled).apply()
                         }
+                        .liquidGlass(CircleShape, highlightGold = aiActiveHere)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
@@ -692,13 +782,18 @@ fun LiquidGlassCameraScreen() {
                     )
                 }
 
-                IconButton(onClick = {
-                    flashMode = when (flashMode) {
-                        ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
-                        ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
-                        else -> ImageCapture.FLASH_MODE_OFF
-                    }
-                }) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .bounceClick {
+                            flashMode = when (flashMode) {
+                                ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
+                                ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
+                                else -> ImageCapture.FLASH_MODE_OFF
+                            }
+                        }
+                ) {
                     Icon(
                         imageVector = when (flashMode) {
                             ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
@@ -712,9 +807,9 @@ fun LiquidGlassCameraScreen() {
 
                 Box(
                     modifier = Modifier
+                        .bounceClick { selectedAspect = if (selectedAspect == "FULL") "4:3" else "FULL" }
                         .clip(RoundedCornerShape(8.dp))
                         .border(1.dp, if (selectedAspect == "FULL") GoldAccent else Color.White.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .clickable { selectedAspect = if (selectedAspect == "FULL") "4:3" else "FULL" }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -725,7 +820,12 @@ fun LiquidGlassCameraScreen() {
                     )
                 }
 
-                IconButton(onClick = { showGrid = !showGrid }) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .bounceClick { showGrid = !showGrid }
+                ) {
                     Icon(
                         imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
                         contentDescription = "Grid",
@@ -733,31 +833,36 @@ fun LiquidGlassCameraScreen() {
                     )
                 }
 
-                IconButton(onClick = { showSettingsDialog = true }) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .bounceClick { showSettingsDialog = true }
+                ) {
                     Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
                 }
             }
 
+            // AE/AF LOCK Badge
             AnimatedVisibility(
                 visible = focusOffset != null,
-                enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
-                exit = fadeOut(tween(180)) + slideOutVertically { -it / 2 }
+                enter = fadeIn(tween(180)) + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy), initialScale = 0.8f),
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.85f)
             ) {
                 Box(
                     modifier = Modifier
                         .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xCC1A1B20))
-                        .border(1.dp, GoldAccent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .liquidGlass(RoundedCornerShape(16.dp), highlightGold = true)
                         .padding(horizontal = 14.dp, vertical = 4.dp)
                 ) {
                     Text("AE/AF LOCK", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                 }
             }
 
+            // Portrait Bokeh Pill
             AnimatedVisibility(
                 visible = selectedMode == "PORTRAIT" && focusOffset == null,
-                enter = fadeIn(tween(200)) + slideInVertically { -it / 2 },
+                enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy), initialScale = 0.85f),
                 exit = fadeOut(tween(150))
             ) {
                 Row(
@@ -765,10 +870,8 @@ fun LiquidGlassCameraScreen() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(GlassBg)
-                        .border(1.dp, if (showBokehSlider) GoldAccent else GlassBorder, RoundedCornerShape(20.dp))
-                        .clickable { showBokehSlider = !showBokehSlider }
+                        .bounceClick { showBokehSlider = !showBokehSlider }
+                        .liquidGlass(RoundedCornerShape(20.dp), highlightGold = showBokehSlider)
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -781,17 +884,16 @@ fun LiquidGlassCameraScreen() {
                 }
             }
 
+            // XPAN Top Pill
             AnimatedVisibility(
                 visible = selectedMode == "XPAN" && focusOffset == null,
-                enter = fadeIn(tween(200)) + slideInVertically { -it / 2 },
+                enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy), initialScale = 0.85f),
                 exit = fadeOut(tween(150))
             ) {
                 Box(
                     modifier = Modifier
                         .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xCC18191D))
-                        .border(1.dp, GoldAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .liquidGlass(RoundedCornerShape(18.dp), highlightGold = true)
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -805,7 +907,7 @@ fun LiquidGlassCameraScreen() {
             }
         }
 
-        // Bottom Controls
+        // BOTTOM CONTROLS
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -814,18 +916,17 @@ fun LiquidGlassCameraScreen() {
                 .navigationBarsPadding()
                 .padding(bottom = 14.dp)
         ) {
+            // Sliders (Bokeh, Exposure, Zoom)
             AnimatedVisibility(
                 visible = selectedMode == "PORTRAIT" && showBokehSlider,
-                enter = fadeIn() + expandVertically(),
+                enter = fadeIn() + expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .padding(horizontal = 24.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                        .liquidGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 2.dp)
                 ) {
                     Icon(Icons.Default.BlurOn, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
@@ -843,16 +944,14 @@ fun LiquidGlassCameraScreen() {
 
             AnimatedVisibility(
                 visible = showExposureBar,
-                enter = fadeIn() + expandVertically(),
+                enter = fadeIn() + expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .padding(horizontal = 24.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                        .liquidGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 2.dp)
                 ) {
                     Icon(Icons.Default.WbSunny, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
@@ -867,16 +966,14 @@ fun LiquidGlassCameraScreen() {
 
             AnimatedVisibility(
                 visible = showZoomSlider,
-                enter = fadeIn() + expandVertically(),
+                enter = fadeIn() + expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .padding(horizontal = 24.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                        .liquidGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 2.dp)
                 ) {
                     Text(String.format(Locale.US, "%.1fx", targetZoom), color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -890,65 +987,74 @@ fun LiquidGlassCameraScreen() {
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // SLIDING SPRING-BOUNCE ZOOM PILLS (1x 2 3 5)
+            val zoomStops = listOf(1f, 2f, 3f, 5f)
+            val activeZoomIndex = zoomStops.indices.minByOrNull { abs(targetZoom - zoomStops[it]) } ?: 0
+            val zoomOrbOffset by animateDpAsState(
+                targetValue = 42.dp * activeZoomIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.56f,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "zoomOrbSlide"
+            )
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(GlassBg)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .liquidGlass(RoundedCornerShape(24.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
             ) {
-                listOf(1f, 2f, 3f, 5f).forEach { z ->
-                    val isSelected = abs(targetZoom - z) < 0.35f
-                    val pillBg by animateColorAsState(
-                        if (isSelected) Color(0x44FFFFFF) else Color.Transparent,
-                        label = "zoomPill"
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .clickable {
-                                if (isSelected) showZoomSlider = !showZoomSlider else targetZoom = z
-                            }
-                    ) {
-                        Text(
-                            text = if (isSelected) "${z.toInt()}x" else "${z.toInt()}",
-                            color = if (isSelected) GoldAccent else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                // Sliding Liquid Glass Orb
+                Box(
+                    modifier = Modifier
+                        .offset(x = zoomOrbOffset)
+                        .size(36.dp)
+                        .liquidGlassPill(CircleShape)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    zoomStops.forEachIndexed { idx, z ->
+                        val isSelected = idx == activeZoomIndex
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .bounceClick(scaleDown = 0.82f) {
+                                    if (isSelected) showZoomSlider = !showZoomSlider else targetZoom = z
+                                }
+                        ) {
+                            Text(
+                                text = if (isSelected) "${z.toInt()}x" else "${z.toInt()}",
+                                color = if (isSelected) GoldAccent else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
 
-            // XPAN Filter & Focal Bar
+            // XPAN Filter & Focal Length Liquid Glass Bar
             AnimatedVisibility(
                 visible = selectedMode == "XPAN",
-                enter = fadeIn(tween(220)) + expandVertically() + slideInVertically { it / 2 },
-                exit = fadeOut(tween(180)) + shrinkVertically()
+                enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy), initialScale = 0.88f) + expandVertically(),
+                exit = fadeOut(tween(150)) + shrinkVertically()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .padding(top = 10.dp, start = 16.dp, end = 16.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                        .liquidGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     listOf("B&W", "COLOR").forEach { filter ->
                         val active = xpanColorMode == filter
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) Color(0x33FFFFFF) else Color.Transparent)
-                                .border(1.dp, if (active) GlassBorder else Color.Transparent, RoundedCornerShape(16.dp))
-                                .clickable { xpanColorMode = filter }
+                                .bounceClick(scaleDown = 0.85f) { xpanColorMode = filter }
+                                .then(if (active) Modifier.liquidGlassPill(RoundedCornerShape(16.dp)) else Modifier)
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
@@ -965,25 +1071,23 @@ fun LiquidGlassCameraScreen() {
                             .padding(horizontal = 4.dp)
                             .width(1.dp)
                             .height(18.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(Color.White.copy(alpha = 0.28f))
                     )
 
                     listOf("30mm" to 1.0f, "45mm" to 1.5f, "90mm" to 3.0f).forEach { (focal, zoomVal) ->
                         val active = xpanFocalLength == focal
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) Color(0x33FFFFFF) else Color.Transparent)
-                                .border(1.dp, if (active) GlassBorder else Color.Transparent, RoundedCornerShape(16.dp))
-                                .clickable {
+                                .bounceClick(scaleDown = 0.85f) {
                                     xpanFocalLength = focal
                                     targetZoom = zoomVal
                                 }
+                                .then(if (active) Modifier.liquidGlassPill(RoundedCornerShape(16.dp)) else Modifier)
                                 .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = focal,
-                                color = if (active) GoldAccent else Color.White.copy(alpha = 0.8f),
+                                color = if (active) GoldAccent else Color.White.copy(alpha = 0.82f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -994,7 +1098,7 @@ fun LiquidGlassCameraScreen() {
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Shutter Row
+            // SHUTTER ROW: [Portrait f / Direct AI ✨] | [Spring Shutter] | [9-Dots Menu]
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1007,17 +1111,15 @@ fun LiquidGlassCameraScreen() {
                 ) {
                     AnimatedVisibility(
                         visible = selectedMode == "PORTRAIT",
-                        enter = fadeIn() + scaleIn(),
+                        enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                         exit = fadeOut() + scaleOut()
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(CircleShape)
-                                .background(if (showBokehSlider) GoldAccent.copy(alpha = 0.25f) else GlassBg)
-                                .border(1.dp, if (showBokehSlider) GoldAccent else GlassBorder, CircleShape)
-                                .clickable { showBokehSlider = !showBokehSlider }
+                                .bounceClick { showBokehSlider = !showBokehSlider }
+                                .liquidGlass(CircleShape, highlightGold = showBokehSlider)
                         ) {
                             Text(
                                 text = "f",
@@ -1029,169 +1131,309 @@ fun LiquidGlassCameraScreen() {
                         }
                     }
 
+                    // Opens In-App Liquid Glass Direct AI Picker (Gemini | ChatGPT)
                     AnimatedVisibility(
                         visible = lastSavedUri != null && selectedMode != "XPAN",
-                        enter = fadeIn() + scaleIn(),
+                        enter = fadeIn() + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
                         exit = fadeOut() + scaleOut()
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(CircleShape)
-                                .background(GoldAccent.copy(alpha = 0.22f))
-                                .border(1.dp, GoldAccent, CircleShape)
-                                .clickable {
-                                    val uri = lastSavedUri ?: return@clickable
-                                    val apertureLabel = String.format(Locale.US, "f/%.1f", bokehAperture)
-                                    val fullPrompt = if (selectedMode == "PORTRAIT") {
-                                        "PORTRAIT BOKEH ($apertureLabel): Apply authentic Sony 85mm $apertureLabel optical background bokeh blur while keeping the face sharp.\n\n$promptText"
-                                    } else {
-                                        promptText
-                                    }
-                                    shareToAiApp(context, uri, fullPrompt)
-                                }
+                                .bounceClick { showDirectAiSheet = !showDirectAiSheet }
+                                .liquidGlass(CircleShape, highlightGold = true)
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = "4K AI", tint = GoldAccent, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "Direct AI", tint = GoldAccent, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
 
+                // Spring Shutter Button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(78.dp)
-                        .graphicsLayer(scaleX = shutterScale, scaleY = shutterScale)
+                        .bounceClick(scaleDown = 0.84f) { captureAndQueueBackgroundAI() }
                         .clip(CircleShape)
                         .border(4.dp, Color.White, CircleShape)
                         .padding(6.dp)
                         .clip(CircleShape)
                         .background(Color.White)
-                        .clickable { captureAndQueueBackgroundAI() }
                 ) {}
 
+                // 9-Dots Liquid Glass Menu Button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .size(48.dp)
-                        .clip(CircleShape)
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, CircleShape)
-                        .clickable { showGlassMenu = !showGlassMenu }
+                        .bounceClick { showGlassMenu = !showGlassMenu }
+                        .liquidGlass(CircleShape, highlightGold = showGlassMenu)
                 ) {
-                    Icon(Icons.Default.Apps, contentDescription = "Menu", tint = Color.White)
+                    Icon(Icons.Default.Apps, contentDescription = "Menu", tint = if (showGlassMenu) GoldAccent else Color.White)
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // BOTTOM ROW: Gallery | SLIDING BOUNCY LIQUID GLASS MODE BAR | Spinning Flip Button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = 14.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, CircleShape)
-                        .clickable {
+                        .size(46.dp)
+                        .bounceClick {
                             val intent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
                             context.startActivity(intent)
                         }
+                        .liquidGlass(CircleShape)
                 ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White, modifier = Modifier.size(21.dp))
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                // SLIDING BOUNCY LIQUID GLASS MODE SWITCHER
+                val modes = listOf("PHOTO", "PORTRAIT", "XPAN", "NIGHT")
+                val selectedModeIdx = modes.indexOf(selectedMode).coerceAtLeast(0)
+
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 12.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(28.dp))
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp)
+                        .height(44.dp)
+                        .liquidGlass(RoundedCornerShape(26.dp))
+                        .padding(4.dp)
                 ) {
-                    listOf("PHOTO", "PORTRAIT", "XPAN", "NIGHT").forEach { mode ->
-                        val active = selectedMode == mode
-                        val bgColor by animateColorAsState(
-                            if (active) Color(0x38FFFFFF) else Color.Transparent,
-                            animationSpec = tween(220),
-                            label = "modeBg"
-                        )
-                        val textColor by animateColorAsState(
-                            if (active) GoldAccent else Color.White.copy(alpha = 0.72f),
-                            animationSpec = tween(220),
-                            label = "modeText"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(bgColor)
-                                .border(1.dp, if (active) GlassBorder else Color.Transparent, RoundedCornerShape(20.dp))
-                                .clickable { switchMode(mode) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = mode,
-                                color = textColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                    val slotWidth = maxWidth / modes.size
+                    val capsuleOffset by animateDpAsState(
+                        targetValue = slotWidth * selectedModeIdx,
+                        animationSpec = spring(
+                            dampingRatio = 0.58f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "modeCapsuleSlide"
+                    )
+
+                    // Sliding Liquid Glass Capsule Indicator
+                    Box(
+                        modifier = Modifier
+                            .offset(x = capsuleOffset)
+                            .width(slotWidth)
+                            .fillMaxHeight()
+                            .liquidGlassPill(RoundedCornerShape(20.dp))
+                    )
+
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        modes.forEach { mode ->
+                            val active = selectedMode == mode
+                            val textColor by animateColorAsState(
+                                targetValue = if (active) GoldAccent else Color.White.copy(alpha = 0.72f),
+                                animationSpec = tween(200),
+                                label = "modeTextColor"
                             )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .bounceClick(scaleDown = 0.90f) { switchMode(mode) }
+                            ) {
+                                Text(
+                                    text = mode,
+                                    color = textColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
 
+                // Flip Camera with 180-deg Spring Spin
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(GlassBg)
-                        .border(1.dp, GlassBorder, CircleShape)
-                        .clickable {
-                            modeTransitionBlur = 28f
+                        .size(46.dp)
+                        .bounceClick {
+                            modeSwitching = true
+                            flipRotationTarget += 180f
                             lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                                 CameraSelector.LENS_FACING_FRONT
                             } else {
                                 CameraSelector.LENS_FACING_BACK
                             }
                         }
+                        .liquidGlass(CircleShape)
                 ) {
-                    Icon(Icons.Default.Cameraswitch, contentDescription = "Flip", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(
+                        imageVector = Icons.Default.Cameraswitch,
+                        contentDescription = "Flip",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(21.dp)
+                            .graphicsLayer(rotationZ = flipRotation)
+                    )
                 }
             }
         }
 
-        // Liquid Glass 9-Dots Quick Menu
+        // DIRECT IN-APP LIQUID GLASS AI PICKER (NO CROWDED SHARE SHEET!)
         AnimatedVisibility(
-            visible = showGlassMenu,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(180)),
+            visible = showDirectAiSheet && lastSavedUri != null,
+            enter = fadeIn(tween(180)) + slideInVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                initialOffsetY = { it / 2 }
+            ) + scaleIn(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                initialScale = 0.88f
+            ),
+            exit = fadeOut(tween(150)) + slideOutVertically { it / 2 } + scaleOut(targetScale = 0.9f),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable { showGlassMenu = false }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showDirectAiSheet = false }
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp, vertical = 108.dp)
+                        .fillMaxWidth()
+                        .liquidGlass(RoundedCornerShape(30.dp), highlightGold = true)
+                        .clickable(enabled = false) {}
+                        .padding(18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "DIRECT 4K AI EDIT",
+                            color = GoldAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .bounceClick { showDirectAiSheet = false }
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Prompt auto-copy hoil — direct New Chat open kara:",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.sp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        // Direct Gemini Button
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .bounceClick {
+                                    val uri = lastSavedUri ?: return@bounceClick
+                                    showDirectAiSheet = false
+                                    launchDirectAiApp(
+                                        context = context,
+                                        uri = uri,
+                                        prompt = buildCurrentAiPrompt(),
+                                        packageName = "com.google.android.apps.bard",
+                                        appName = "Gemini"
+                                    )
+                                }
+                                .liquidGlass(RoundedCornerShape(20.dp), highlightGold = true)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Gemini", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Direct ChatGPT Button
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .bounceClick {
+                                    val uri = lastSavedUri ?: return@bounceClick
+                                    showDirectAiSheet = false
+                                    launchDirectAiApp(
+                                        context = context,
+                                        uri = uri,
+                                        prompt = buildCurrentAiPrompt(),
+                                        packageName = "com.openai.chatgpt",
+                                        appName = "ChatGPT"
+                                    )
+                                }
+                                .liquidGlass(RoundedCornerShape(20.dp))
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("ChatGPT", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // SPRING-BOUNCY LIQUID GLASS 9-DOTS QUICK MENU
+        AnimatedVisibility(
+            visible = showGlassMenu,
+            enter = fadeIn(tween(180)) + slideInVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                initialOffsetY = { it / 3 }
+            ) + scaleIn(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                initialScale = 0.88f
+            ),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showGlassMenu = false }
             ) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 16.dp, vertical = 96.dp)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(Color(0xE614151A))
-                        .border(1.dp, GlassBorder, RoundedCornerShape(32.dp))
+                        .liquidGlass(RoundedCornerShape(32.dp))
                         .clickable(enabled = false) {}
                         .padding(20.dp)
                 ) {
@@ -1200,7 +1442,7 @@ fun LiquidGlassCameraScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("QUICK CONTROLS", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("QUICK CONTROLS", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         IconButton(onClick = { showGlassMenu = false }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                         }
@@ -1242,13 +1484,14 @@ fun LiquidGlassCameraScreen() {
             }
         }
 
-        // App Settings Dialog
+        // APP SETTINGS DIALOG
         if (showSettingsDialog) {
             var tempKey by remember { mutableStateOf(apiKey) }
             var tempModel by remember { mutableStateOf(modelName) }
             var tempPrompt by remember { mutableStateOf(promptText) }
             var tempAuto by remember { mutableStateOf(autoAiEnabled) }
             var tempFast by remember { mutableStateOf(useFastGrade) }
+            var tempAutoPopup by remember { mutableStateOf(autoAiPopup) }
 
             AlertDialog(
                 onDismissRequest = { showSettingsDialog = false },
@@ -1268,10 +1511,26 @@ fun LiquidGlassCameraScreen() {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Background Auto-Process (Photo/Portrait)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Background Auto-Process", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Switch(
                                 checked = tempAuto,
                                 onCheckedChange = { tempAuto = it },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = GoldAccent)
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Photo nantar direct AI Popup", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Photo kadhtaach Gemini/ChatGPT box yeil", color = Color.Gray, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = tempAutoPopup,
+                                onCheckedChange = { tempAutoPopup = it },
                                 colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = GoldAccent)
                             )
                         }
@@ -1302,7 +1561,7 @@ fun LiquidGlassCameraScreen() {
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White,
                                     focusedBorderColor = GoldAccent,
-                                    unfocusedBorderColor = GlassBorder
+                                    unfocusedBorderColor = Color(0x33FFFFFF)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1316,7 +1575,7 @@ fun LiquidGlassCameraScreen() {
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White,
                                     focusedBorderColor = GoldAccent,
-                                    unfocusedBorderColor = GlassBorder
+                                    unfocusedBorderColor = Color(0x33FFFFFF)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1325,14 +1584,14 @@ fun LiquidGlassCameraScreen() {
                         OutlinedTextField(
                             value = tempPrompt,
                             onValueChange = { tempPrompt = it },
-                            label = { Text("Sony A1 AI Prompt (for ✨ & Cloud)", color = Color.Gray) },
+                            label = { Text("Sony A1 AI Prompt", color = Color.Gray) },
                             minLines = 3,
                             maxLines = 5,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
                                 focusedBorderColor = GoldAccent,
-                                unfocusedBorderColor = GlassBorder
+                                unfocusedBorderColor = Color(0x33FFFFFF)
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1346,12 +1605,14 @@ fun LiquidGlassCameraScreen() {
                             promptText = tempPrompt.trim().ifEmpty { GeminiEnhanceWorker.DEFAULT_PROMPT }
                             autoAiEnabled = tempAuto
                             useFastGrade = tempFast
+                            autoAiPopup = tempAutoPopup
                             prefs.edit()
                                 .putString(GeminiEnhanceWorker.KEY_API, apiKey)
                                 .putString(GeminiEnhanceWorker.KEY_MODEL, modelName)
                                 .putString(GeminiEnhanceWorker.KEY_PROMPT, promptText)
                                 .putBoolean(GeminiEnhanceWorker.KEY_AUTO_AI, autoAiEnabled)
                                 .putBoolean(KEY_USE_FAST_GRADE, useFastGrade)
+                                .putBoolean(KEY_AUTO_AI_POPUP, autoAiPopup)
                                 .apply()
                             showSettingsDialog = false
                             Toast.makeText(context, "Settings Saved!", Toast.LENGTH_SHORT).show()
@@ -1380,15 +1641,13 @@ private fun GlassMenuItem(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable { onClick() }
+        modifier = Modifier.bounceClick(scaleDown = 0.85f) { onClick() }
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(56.dp)
-                .clip(CircleShape)
-                .background(if (active) GoldAccent.copy(alpha = 0.2f) else Color(0x22FFFFFF))
-                .border(1.dp, if (active) GoldAccent else GlassBorder, CircleShape)
+                .liquidGlass(CircleShape, highlightGold = active)
         ) {
             Icon(icon, contentDescription = label, tint = if (active) GoldAccent else Color.White)
         }
@@ -1419,17 +1678,35 @@ private fun saveOriginalToGallery(context: Context, sourceFile: File): Uri? {
     return uri
 }
 
-private fun shareToAiApp(context: Context, uri: Uri, prompt: String) {
+private fun launchDirectAiApp(
+    context: Context,
+    uri: Uri,
+    prompt: String,
+    packageName: String,
+    appName: String
+) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Sony A1 Prompt", prompt))
-    Toast.makeText(context, "Prompt copy zala! Gemini kinva ChatGPT nivdun Paste kar.", Toast.LENGTH_LONG).show()
 
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+    val directIntent = Intent(Intent.ACTION_SEND).apply {
         type = "image/jpeg"
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_TEXT, prompt)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        setPackage(packageName)
     }
 
-    context.startActivity(Intent.createChooser(shareIntent, "Open in Gemini or ChatGPT"))
+    try {
+        context.startActivity(directIntent)
+        Toast.makeText(context, "Prompt copy zala! $appName madhe Paste kar.", Toast.LENGTH_LONG).show()
+    } catch (_: Exception) {
+        Toast.makeText(context, "$appName app phone madhe sapadla nahi.", Toast.LENGTH_SHORT).show()
+        val fallback = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, prompt)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(fallback, "Open photo in $appName"))
+    }
 }
