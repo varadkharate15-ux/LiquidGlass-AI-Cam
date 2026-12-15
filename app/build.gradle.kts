@@ -11,8 +11,8 @@ android {
         applicationId = "com.liquidglass.aicam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 5
+        versionName = "2.0-Ultimate"
     }
 
     buildTypes {
@@ -28,6 +28,9 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.camera.camera2.interop.ExperimentalCamera2Interop"
+        )
     }
 
     buildFeatures {
@@ -50,6 +53,7 @@ dependencies {
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
     implementation("androidx.work:work-runtime-ktx:2.9.1")
