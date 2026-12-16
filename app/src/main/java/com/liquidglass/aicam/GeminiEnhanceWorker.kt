@@ -58,6 +58,7 @@ class GeminiEnhanceWorker(
         val xpanFocal = inputData.getString("xpan_focal") ?: "45mm"
         val lutName = inputData.getString("lut_name") ?: CameraLut.SONY_A1.name
         val aspectRatio = inputData.getString("aspect_ratio") ?: "FULL"
+        val hdrMode = inputData.getString("hdr_mode") ?: "OFF"
 
         val file = File(imagePath)
         if (!file.exists()) return@withContext Result.failure()
@@ -77,12 +78,12 @@ class GeminiEnhanceWorker(
             }
             if (baseBitmap !== rawBitmap) rawBitmap.recycle()
 
-            // 1. XPAN 65:24 Panoramic Film Pipeline
+            // 1. XPAN 65:24 Panoramic Pipeline
             if (captureMode == "XPAN") {
                 val xpanBmp = applyXpanCropAndFilter(baseBitmap, xpanFilter == "B&W")
                 baseBitmap.recycle()
                 val finalBmp = if (watermarkEnabled) {
-                    applyCinemaWatermark(xpanBmp, "HASSELBLAD XPAN", "65:24 · $xpanFocal · $xpanFilter", isXpan = true)
+                    applyCinemaWatermark(xpanBmp, "XPAN 65:24", "$xpanFocal · $xpanFilter", isXpan = true)
                 } else xpanBmp
 
                 val bytes = bitmapToJpegBytes(finalBmp, 94)
@@ -91,7 +92,7 @@ class GeminiEnhanceWorker(
 
                 val prefix = if (xpanFilter == "B&W") "XPAN_BW_" else "XPAN_COLOR_"
                 saveToGallery(bytes, prefix)
-                notifyUser("XPAN 65:24 Ready", "$xpanFocal $xpanFilter photo Pictures/SmoothCamAI madhe save zala.")
+                notifyUser("XPAN 65:24 Ready", "$xpanFocal $xpanFilter photo Pictures/LiquidGlassAI madhe save zala.")
                 return@withContext Result.success()
             }
 
@@ -100,7 +101,7 @@ class GeminiEnhanceWorker(
                 val nightBmp = applyNightEnhance(baseBitmap)
                 baseBitmap.recycle()
                 val finalBmp = if (watermarkEnabled) {
-                    applyCinemaWatermark(nightBmp, "SONY A1 NIGHT", "24mm · f/1.4 · LOW-LIGHT", isXpan = false)
+                    applyCinemaWatermark(nightBmp, "NIGHT STUDIO", "24mm · f/1.4 · LOW-LIGHT", isXpan = false)
                 } else nightBmp
 
                 val bytes = bitmapToJpegBytes(finalBmp, 94)
@@ -108,7 +109,7 @@ class GeminiEnhanceWorker(
                 nightBmp.recycle()
 
                 saveToGallery(bytes, "NIGHT_BOOST_")
-                notifyUser("Night Photo Ready", "Low-light enhanced photo Pictures/SmoothCamAI madhe save zala.")
+                notifyUser("Night Photo Ready", "Low-light enhanced photo Pictures/LiquidGlassAI madhe save zala.")
                 return@withContext Result.success()
             }
 
@@ -116,25 +117,26 @@ class GeminiEnhanceWorker(
             if (useFastGrade) {
                 val selectedLut = runCatching { CameraLut.valueOf(lutName) }.getOrDefault(CameraLut.SONY_A1)
                 val effectiveLut = if (selectedLut == CameraLut.ORIGINAL) CameraLut.SONY_A1 else selectedLut
-                val graded = applyFastLutGrade(baseBitmap, effectiveLut, captureMode == "PORTRAIT", bokehAperture)
+                val graded = applyFastLutGrade(baseBitmap, effectiveLut, captureMode == "PORTRAIT", bokehAperture, hdrMode)
                 baseBitmap.recycle()
 
                 val specLine = if (captureMode == "PORTRAIT") {
                     "85mm · ${String.format(Locale.US, "f/%.1f", bokehAperture)} · 1/200s · ISO 100"
                 } else {
-                    "85mm · f/1.6 · ${effectiveLut.label} · 10-BIT"
+                    val hdrTag = if (hdrMode != "OFF") " · $hdrMode" else ""
+                    "85mm · f/1.6 · ${effectiveLut.label}$hdrTag"
                 }
                 val finalBmp = if (watermarkEnabled) {
-                    applyCinemaWatermark(graded, "SONY A1", specLine, isXpan = false)
+                    applyCinemaWatermark(graded, "LIQUIDGLASS PRO", specLine, isXpan = false)
                 } else graded
 
                 val outBytes = bitmapToJpegBytes(finalBmp, 94)
                 if (finalBmp !== graded) finalBmp.recycle()
                 graded.recycle()
 
-                val prefix = if (captureMode == "PORTRAIT") "SONY_PORTRAIT_" else "SONY_${effectiveLut.name}_"
+                val prefix = if (captureMode == "PORTRAIT") "PORTRAIT_" else "GRADE_${effectiveLut.name}_"
                 saveToGallery(outBytes, prefix)
-                notifyUser("Sony A1 Photo Ready", "${effectiveLut.label} grade Pictures/SmoothCamAI madhe save zala.")
+                notifyUser("Photo Ready", "${effectiveLut.label} grade Pictures/LiquidGlassAI madhe save zala.")
                 Result.success()
             } else {
                 val resized = scaleDown(baseBitmap, 1600)
@@ -155,9 +157,9 @@ class GeminiEnhanceWorker(
         val w = src.width
         val h = src.height
         val targetRatio = when (aspect) {
-            "4:3" -> 3f / 4f
+            "3:4", "4:3" -> 3f / 4f
             "1:1" -> 1f
-            "16:9" -> 9f / 16f
+            "9:16", "16:9" -> 9f / 16f
             else -> return src
         }
         val currentRatio = w.toFloat() / h.toFloat()
@@ -179,9 +181,9 @@ class GeminiEnhanceWorker(
         val output = Bitmap.createBitmap(w, targetH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         val cm = if (isBlackAndWhite) {
-            CameraLut.NOIR_BW.toColorMatrix()!!
+            CameraLut.NOIR.toColorMatrix()!!
         } else {
-            CameraLut.KODAK_GOLD.toColorMatrix()!!
+            CameraLut.KODAK.toColorMatrix()!!
         }
 
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
@@ -228,11 +230,27 @@ class GeminiEnhanceWorker(
         source: Bitmap,
         lut: CameraLut,
         isPortrait: Boolean,
-        bokehAperture: Float
+        bokehAperture: Float,
+        hdrMode: String
     ): Bitmap {
         val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        val cm = lut.toColorMatrix() ?: CameraLut.SONY_A1.toColorMatrix()!!
+        val cm = ColorMatrix(lut.toColorMatrix() ?: CameraLut.SONY_A1.toColorMatrix()!!)
+
+        if (hdrMode == "HDR" || hdrMode == "HDR+") {
+            val lift = if (hdrMode == "HDR+") 8f else 4f
+            val contrast = if (hdrMode == "HDR+") 1.07f else 1.04f
+            cm.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, lift,
+                        0f, contrast, 0f, 0f, lift,
+                        0f, 0f, contrast, 0f, lift,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
 
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(cm)
@@ -260,7 +278,6 @@ class GeminiEnhanceWorker(
         return output
     }
 
-    // Leica / Sony A1 Minimalist Cinema Gallery Watermark Bar
     private fun applyCinemaWatermark(
         source: Bitmap,
         brandTitle: String,
@@ -335,12 +352,12 @@ class GeminiEnhanceWorker(
 
         val apertureLabel = String.format(Locale.US, "f/%.1f", bokehAperture)
         val finalPrompt = if (captureMode == "PORTRAIT") {
-            "PORTRAIT BOKEH MODE ($apertureLabel): Apply authentic full-frame Sony 85mm $apertureLabel optical shallow depth of field. Keep the subject tack-sharp while blurring the exact original background naturally.\n\n$basePrompt"
+            "PORTRAIT BOKEH ($apertureLabel): Keep subject sharp and render natural shallow optical depth blur on the original background.\n\n$basePrompt"
         } else {
             basePrompt
         }
 
-        notifyUser("Gemini Cloud AI...", "Background madhe Sony A1 4K edit suru ahe")
+        notifyUser("Gemini Cloud AI...", "Background madhe 4K edit suru ahe")
 
         val base64Input = Base64.encodeToString(bitmapToJpegBytes(resized, 88), Base64.NO_WRAP)
         val client = OkHttpClient.Builder()
@@ -387,7 +404,7 @@ class GeminiEnhanceWorker(
                 val finalBytes = if (watermarkEnabled) {
                     val bmp = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
                     if (bmp != null) {
-                        val wm = applyCinemaWatermark(bmp, "SONY A1 · GEMINI AI", "85mm · $apertureLabel · 4K", isXpan = false)
+                        val wm = applyCinemaWatermark(bmp, "LIQUIDGLASS AI", "85mm · $apertureLabel · 4K", isXpan = false)
                         val out = bitmapToJpegBytes(wm, 95)
                         wm.recycle()
                         bmp.recycle()
@@ -395,9 +412,9 @@ class GeminiEnhanceWorker(
                     } else decodedBytes
                 } else decodedBytes
 
-                val prefix = if (captureMode == "PORTRAIT") "AI_BOKEH_" else "AI_SONY_"
+                val prefix = if (captureMode == "PORTRAIT") "AI_BOKEH_" else "AI_PRO_"
                 saveToGallery(finalBytes, prefix)
-                notifyUser("AI Photo Ready", "Pictures/SmoothCamAI folder madhe save zala.")
+                notifyUser("AI Photo Ready", "Pictures/LiquidGlassAI folder madhe save zala.")
                 Result.success()
             } else {
                 notifyUser("AI Image nahi bhetli", "Model ne fakt text dila.")
@@ -465,7 +482,7 @@ class GeminiEnhanceWorker(
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SmoothCamAI")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LiquidGlassAI")
             }
         }
         val resolver = context.contentResolver
