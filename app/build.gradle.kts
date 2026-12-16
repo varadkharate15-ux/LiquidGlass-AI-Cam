@@ -11,8 +11,8 @@ android {
         applicationId = "com.liquidglass.aicam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.0-Ultimate"
+        versionCode = 7
+        versionName = "3.1-InBuiltAI"
     }
 
     buildTypes {
@@ -59,4 +59,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // Fast In-Built Offline AI Subject Segmentation (Zero-Lag Skia Pipeline)
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta4")
 }
